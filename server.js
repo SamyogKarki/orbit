@@ -14,23 +14,35 @@ const os = require("os");
 const crypto = require("crypto");
 const QRCode = require("qrcode");
 
-const BASE_PORT = Number(process.env.ORBIT_PORT || 7777);
+// Port precedence: --port flag, then ORBIT_PORT, then the default.
+const portFlagIndex = process.argv.indexOf("--port");
+const portFlag =
+  portFlagIndex !== -1 ? Number(process.argv[portFlagIndex + 1]) : NaN;
+const BASE_PORT = Number(portFlag || process.env.ORBIT_PORT || 7777);
 const MAX_PORT_TRIES = 10;
 let PORT = BASE_PORT;
 const PUBLIC_DIR = path.join(__dirname, "public");
-const TMP_DIR = path.join(os.tmpdir(), "orbit-transfers");
-const TRANSFER_TTL_MS = 30 * 60 * 1000; // undelivered files expire after 30 min
+const OFFER_TTL_MS = 10 * 60 * 1000; // unanswered offers expire after 10 min
+const READY_TTL_MS = 2 * 60 * 1000; // accepted but never streamed
 const HEARTBEAT_MS = 15 * 1000;
-
-fs.mkdirSync(TMP_DIR, { recursive: true });
 
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
 
-/** deviceId -> { id, name, kind, res|null, lastSeen } */
+/**
+ * deviceId -> { id, name, kind, streams:Set<res>, lastSeen }
+ * A device can hold several live streams at once (the same phone or PC
+ * with Orbit open in two tabs), so presence is per-device, not per-tab.
+ */
 const devices = new Map();
-/** transferId -> { id, kind:'file', name, size, mime, from, to, filePath, createdAt, downloaded } */
+/**
+ * transferId -> { id, name, size, mime, from, to, state, recvRes, sendReq,
+ *                 createdAt, readyAt }
+ * States: pending (offered) -> ready (receiver connected, sender told to go)
+ *         -> streaming -> gone. Files are piped sender->receiver in one pass
+ *         and never touch memory buffers or disk.
+ */
 const transfers = new Map();
 
 const ADJECTIVES = [
@@ -103,42 +115,54 @@ function readBody(req, limit = 1024 * 1024) {
 }
 
 function sse(device, event) {
-  if (!device || !device.res) return;
-  try {
-    device.res.write(`data: ${JSON.stringify(event)}\n\n`);
-  } catch {
-    /* connection already gone; presence cleanup handles it */
+  if (!device) return;
+  const payload = `data: ${JSON.stringify(event)}\n\n`;
+  for (const stream of device.streams) {
+    try {
+      stream.write(payload);
+    } catch {
+      /* connection already gone; presence cleanup handles it */
+    }
   }
 }
 
 function broadcastPresence() {
   const list = [...devices.values()]
-    .filter((d) => d.res)
+    .filter((d) => d.streams.size > 0)
     .map((d) => ({ id: d.id, name: d.name, kind: d.kind }));
   for (const d of devices.values()) {
     sse(d, { type: "devices", devices: list });
   }
 }
 
-function deleteTransfer(id) {
-  const t = transfers.get(id);
-  if (!t) return;
-  transfers.delete(id);
-  if (t.filePath) fs.unlink(t.filePath, () => {});
+function failTransfer(t, reason) {
+  transfers.delete(t.id);
+  if (t.sendReq) t.sendReq.destroy();
+  if (t.recvRes) t.recvRes.destroy();
+  sse(devices.get(t.from), {
+    type: "failed",
+    transferId: t.id,
+    name: t.name,
+    reason,
+  });
 }
 
 setInterval(() => {
   const now = Date.now();
-  for (const [id, t] of transfers) {
-    if (now - t.createdAt > TRANSFER_TTL_MS) deleteTransfer(id);
+  for (const t of transfers.values()) {
+    if (t.state === "pending" && now - t.createdAt > OFFER_TTL_MS) {
+      failTransfer(t, "offer expired");
+    } else if (t.state === "ready" && now - t.readyAt > READY_TTL_MS) {
+      failTransfer(t, "sender never started");
+    }
   }
-}, 60 * 1000).unref();
+}, 30 * 1000).unref();
 
 setInterval(() => {
   for (const d of devices.values()) {
-    if (d.res) {
+    for (const stream of d.streams) {
       try {
-        d.res.write(": ping\n\n");
+        stream.write(": ping\n\n");
       } catch {
         /* ignored; close handler cleans up */
       }
@@ -188,7 +212,7 @@ async function handleHello(req, res) {
       id: crypto.randomUUID(),
       name: pickName(),
       kind,
-      res: null,
+      streams: new Set(),
       lastSeen: Date.now(),
     };
     devices.set(device.id, device);
@@ -207,14 +231,6 @@ function handleEvents(req, res, url) {
   const device = devices.get(url.searchParams.get("device"));
   if (!device) return json(res, 404, { error: "unknown device — say hello first" });
 
-  // A reconnect replaces any stale stream for the same device.
-  if (device.res) {
-    try {
-      device.res.end();
-    } catch {
-      /* already closed */
-    }
-  }
   res.writeHead(200, {
     "Content-Type": "text/event-stream",
     "Cache-Control": "no-store",
@@ -222,111 +238,139 @@ function handleEvents(req, res, url) {
     "X-Accel-Buffering": "no",
   });
   res.write(": connected\n\n");
-  device.res = res;
+  // Additive: extra tabs on the same device each get their own stream
+  // instead of evicting one another (which caused a reconnect storm).
+  device.streams.add(res);
   device.lastSeen = Date.now();
   broadcastPresence();
 
   req.on("close", () => {
-    if (device.res === res) {
-      device.res = null;
-      broadcastPresence();
-    }
+    device.streams.delete(res);
+    broadcastPresence();
   });
 }
 
-function handleUpload(req, res, url) {
-  const from = devices.get(url.searchParams.get("from"));
-  const to = devices.get(url.searchParams.get("to"));
-  if (!from || !to) return json(res, 404, { error: "unknown device" });
-  if (!to.res) return json(res, 409, { error: `${to.name} just went offline` });
-
-  let name = "file";
+/**
+ * Step 1 — sender announces a batch of files. Nothing is uploaded yet;
+ * the receiver just gets an offer card.
+ */
+async function handleOffer(req, res) {
+  let body = {};
   try {
-    name = decodeURIComponent(req.headers["x-file-name"] || "file");
+    body = JSON.parse((await readBody(req)).toString() || "{}");
   } catch {
-    /* keep fallback name */
+    return json(res, 400, { error: "bad json" });
   }
-  const id = crypto.randomUUID();
-  const filePath = path.join(TMP_DIR, id);
-  const size = Number(req.headers["content-length"] || 0);
-  const mime = req.headers["content-type"] || "application/octet-stream";
+  const from = devices.get(body.from);
+  const to = devices.get(body.to);
+  if (!from || !to) return json(res, 404, { error: "unknown device" });
+  if (!to.streams.size)
+    return json(res, 409, { error: `${to.name} just went offline` });
+  const files = Array.isArray(body.files) ? body.files.slice(0, 200) : [];
+  if (!files.length) return json(res, 400, { error: "no files" });
 
-  const out = fs.createWriteStream(filePath);
-  req.pipe(out);
-  out.on("error", () => {
-    fs.unlink(filePath, () => {});
-    json(res, 500, { error: "failed to store file" });
-  });
-  req.on("aborted", () => {
-    out.destroy();
-    fs.unlink(filePath, () => {});
-  });
-  out.on("finish", () => {
-    const transfer = {
-      id,
-      kind: "file",
-      name,
-      size: size || out.bytesWritten,
-      mime,
+  const offered = files.map((f) => {
+    const t = {
+      id: crypto.randomUUID(),
+      name: String(f.name || "file").slice(0, 255),
+      size: Math.max(0, Number(f.size) || 0),
+      mime: String(f.mime || "application/octet-stream").slice(0, 100),
       from: from.id,
       to: to.id,
-      filePath,
+      state: "pending",
+      recvRes: null,
+      sendReq: null,
       createdAt: Date.now(),
-      downloaded: false,
+      readyAt: 0,
     };
-    transfers.set(id, transfer);
-    sse(to, {
-      type: "offer",
-      transfer: {
-        id,
-        name,
-        size: transfer.size,
-        mime,
-        fromName: from.name,
-        fromKind: from.kind,
-      },
-    });
-    json(res, 200, { transferId: id });
+    transfers.set(t.id, t);
+    return { id: t.id, name: t.name, size: t.size, mime: t.mime };
   });
+
+  sse(to, {
+    type: "offer",
+    files: offered,
+    fromName: from.name,
+    fromKind: from.kind,
+  });
+  json(res, 200, { ids: offered.map((f) => f.id) });
 }
 
+/**
+ * Step 2 — receiver accepted: their download connects here and waits.
+ * We tell the sender to start streaming.
+ */
 function handleDownload(req, res, id) {
   const t = transfers.get(id);
   if (!t) return json(res, 404, { error: "transfer expired or not found" });
-  fs.stat(t.filePath, (err, stat) => {
-    if (err) return json(res, 404, { error: "file missing" });
-    res.writeHead(200, {
-      "Content-Type": t.mime,
-      "Content-Length": stat.size,
-      "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(t.name)}`,
-      "Cache-Control": "no-store",
+  if (t.state !== "pending")
+    return json(res, 409, { error: "transfer already in progress" });
+
+  res.writeHead(200, {
+    "Content-Type": t.mime,
+    "Content-Length": t.size,
+    "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(t.name)}`,
+    "Cache-Control": "no-store",
+  });
+  t.recvRes = res;
+  t.state = "ready";
+  t.readyAt = Date.now();
+  sse(devices.get(t.from), { type: "go", transferId: t.id });
+
+  res.on("close", () => {
+    // Receiver bailed mid-download (or the pipe finished — then the
+    // transfer is already deleted and this is a no-op).
+    if (transfers.has(id)) failTransfer(t, "receiver canceled");
+  });
+}
+
+/**
+ * Step 3 — sender streams the bytes; we pipe them straight into the
+ * receiver's waiting download. No buffering, no disk.
+ */
+function handleStream(req, res, id) {
+  const t = transfers.get(id);
+  if (!t || t.state !== "ready" || !t.recvRes)
+    return json(res, 409, { error: "receiver is not waiting for this file" });
+
+  t.state = "streaming";
+  t.sendReq = req;
+  req.pipe(t.recvRes);
+
+  req.on("end", () => {
+    transfers.delete(t.id);
+    sse(devices.get(t.from), {
+      type: "delivered",
+      transferId: t.id,
+      name: t.name,
+      toName: (devices.get(t.to) || {}).name || "device",
     });
-    const stream = fs.createReadStream(t.filePath);
-    stream.pipe(res);
-    res.on("finish", () => {
-      if (!t.downloaded) {
-        t.downloaded = true;
-        sse(devices.get(t.from), {
-          type: "delivered",
-          transferId: t.id,
-          name: t.name,
-          toName: (devices.get(t.to) || {}).name || "device",
-        });
-      }
-    });
+    json(res, 200, { ok: true });
+  });
+  req.on("error", () => {
+    if (transfers.has(id)) {
+      transfers.delete(id);
+      t.recvRes.destroy();
+    }
+  });
+  t.recvRes.on("error", () => {
+    if (transfers.has(id)) {
+      transfers.delete(id);
+      req.destroy();
+    }
   });
 }
 
 async function handleDecline(req, res, id) {
   const t = transfers.get(id);
-  if (t) {
+  if (t && t.state === "pending") {
+    transfers.delete(id);
     sse(devices.get(t.from), {
       type: "declined",
       transferId: t.id,
       name: t.name,
       toName: (devices.get(t.to) || {}).name || "device",
     });
-    deleteTransfer(id);
   }
   json(res, 200, { ok: true });
 }
@@ -342,7 +386,8 @@ async function handleText(req, res) {
   const to = devices.get(body.to);
   const text = typeof body.text === "string" ? body.text.slice(0, 100_000) : "";
   if (!from || !to) return json(res, 404, { error: "unknown device" });
-  if (!to.res) return json(res, 409, { error: `${to.name} just went offline` });
+  if (!to.streams.size)
+    return json(res, 409, { error: `${to.name} just went offline` });
   if (!text) return json(res, 400, { error: "empty text" });
   sse(to, { type: "text", text, fromName: from.name, fromKind: from.kind });
   json(res, 200, { ok: true });
@@ -382,7 +427,9 @@ const server = http.createServer((req, res) => {
 
   if (req.method === "POST" && p === "/api/hello") return handleHello(req, res);
   if (req.method === "GET" && p === "/api/events") return handleEvents(req, res, url);
-  if (req.method === "POST" && p === "/api/send") return handleUpload(req, res, url);
+  if (req.method === "POST" && p === "/api/offer") return handleOffer(req, res);
+  if (req.method === "POST" && p.startsWith("/api/stream/"))
+    return handleStream(req, res, p.slice("/api/stream/".length));
   if (req.method === "GET" && p.startsWith("/api/file/"))
     return handleDownload(req, res, p.slice("/api/file/".length));
   if (req.method === "POST" && p.startsWith("/api/decline/"))

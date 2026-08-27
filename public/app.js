@@ -40,7 +40,11 @@ let hubUrl = "";
 let peers = []; // other online devices
 let evtSource = null;
 let sendTarget = null; // peer currently chosen in the send modal
-const uploadState = new Map(); // peerId -> { pct }
+let droppedFiles = null; // files dropped somewhere that isn't a device
+const outgoing = new Map(); // transferId -> { file, peer, xhr|null }
+const peerProgress = new Map(); // peerId -> Map(transferId -> {loaded,total})
+const uploadState = new Map(); // peerId -> { pct } currently drawn on the ring
+let quickSave = localStorage.getItem("orbitQuickSave") === "1";
 
 // ---------------------------------------------------------------- boot
 
@@ -81,14 +85,28 @@ function handleEvent(ev) {
     peers = ev.devices.filter((d) => d.id !== me.id);
     renderPeers();
   } else if (ev.type === "offer") {
-    showOffer(ev.transfer);
+    showOffer(ev);
+  } else if (ev.type === "go") {
+    startStreaming(ev.transferId);
   } else if (ev.type === "text") {
     showTextMessage(ev);
   } else if (ev.type === "delivered") {
     toastInfo(`✓ ${ev.name} saved on ${ev.toName}`);
   } else if (ev.type === "declined") {
+    dropOutgoing(ev.transferId);
     toastInfo(`${ev.toName} declined ${ev.name}`);
+  } else if (ev.type === "failed") {
+    dropOutgoing(ev.transferId);
+    toastInfo(`✕ ${ev.name} didn't go through (${ev.reason})`, true);
   }
+}
+
+function dropOutgoing(transferId) {
+  const o = outgoing.get(transferId);
+  if (!o) return;
+  if (o.xhr) o.xhr.abort();
+  outgoing.delete(transferId);
+  clearProgressEntry(o.peer.id, transferId);
 }
 
 // ---------------------------------------------------------------- rendering
@@ -190,41 +208,89 @@ function closeSendModal() {
   $("text-input").value = "";
 }
 
+/**
+ * Offer-first streaming: announce the batch, keep the File objects at
+ * hand, and start streaming each file the instant the receiver accepts
+ * it ("go" event). Bytes flow sender -> hub -> receiver in one pass.
+ */
 async function sendFiles(peer, files) {
-  for (const file of files) {
-    try {
-      await uploadOne(peer, file);
-      toastInfo(`Sent ${file.name} → ${peer.name}. Waiting for them to accept…`);
-    } catch (err) {
-      toastInfo(`✕ Couldn't send ${file.name}: ${err.message}`, true);
-    }
+  const meta = files.map((f) => ({
+    name: f.name,
+    size: f.size,
+    mime: f.type || "application/octet-stream",
+  }));
+  let data;
+  try {
+    const res = await fetch("/api/offer", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ from: me.id, to: peer.id, files: meta }),
+    });
+    data = await res.json();
+    if (!res.ok) throw new Error(data.error || "offer failed");
+  } catch (err) {
+    toastInfo(`✕ Couldn't reach ${peer.name}: ${err.message}`, true);
+    return;
   }
-  drawProgress(peer.id, null);
+  data.ids.forEach((id, i) => outgoing.set(id, { file: files[i], peer, xhr: null }));
+  const what = files.length > 1 ? `${files.length} files` : files[0].name;
+  toastInfo(`Offered ${what} to ${peer.name} — sending starts when they accept`);
 }
 
-function uploadOne(peer, file) {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open(
-      "POST",
-      `/api/send?to=${encodeURIComponent(peer.id)}&from=${encodeURIComponent(me.id)}`
-    );
-    xhr.setRequestHeader("X-File-Name", encodeURIComponent(file.name));
-    xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
-    xhr.upload.onprogress = (e) => {
-      if (e.lengthComputable) drawProgress(peer.id, e.loaded / e.total);
-    };
-    xhr.onload = () => {
-      if (xhr.status === 200) resolve();
-      else {
-        let msg = "upload failed";
-        try { msg = JSON.parse(xhr.responseText).error || msg; } catch {}
-        reject(new Error(msg));
-      }
-    };
-    xhr.onerror = () => reject(new Error("network error"));
-    xhr.send(file);
-  });
+function startStreaming(transferId) {
+  const o = outgoing.get(transferId);
+  if (!o) return;
+  const { file, peer } = o;
+  const xhr = new XMLHttpRequest();
+  o.xhr = xhr;
+  xhr.open("POST", `/api/stream/${encodeURIComponent(transferId)}`);
+  xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+  xhr.upload.onprogress = (e) => {
+    if (e.lengthComputable) updateProgress(peer.id, transferId, e.loaded, e.total);
+  };
+  const finish = () => {
+    outgoing.delete(transferId);
+    clearProgressEntry(peer.id, transferId);
+  };
+  xhr.onload = () => {
+    finish();
+    if (xhr.status !== 200) {
+      toastInfo(`✕ ${file.name} didn't go through`, true);
+    }
+  };
+  xhr.onerror = () => {
+    finish();
+    toastInfo(`✕ ${file.name} failed mid-transfer`, true);
+  };
+  xhr.send(file);
+}
+
+// -------- aggregate per-device progress (a batch shows one ring) --------
+
+function updateProgress(peerId, transferId, loaded, total) {
+  let m = peerProgress.get(peerId);
+  if (!m) {
+    m = new Map();
+    peerProgress.set(peerId, m);
+  }
+  m.set(transferId, { loaded, total });
+  let l = 0;
+  let t = 0;
+  for (const p of m.values()) {
+    l += p.loaded;
+    t += p.total;
+  }
+  drawProgress(peerId, t ? l / t : 0);
+}
+
+function clearProgressEntry(peerId, transferId) {
+  const m = peerProgress.get(peerId);
+  if (!m) return;
+  m.delete(transferId);
+  if (m.size === 0) {
+    peerProgress.delete(peerId);
+    drawProgress(peerId, null);
+  }
 }
 
 async function sendText() {
@@ -246,27 +312,45 @@ async function sendText() {
 
 // ---------------------------------------------------------------- receiving
 
-function showOffer(t) {
-  const meta = KIND_META[t.fromKind] || KIND_META.desktop;
+function showOffer(ev) {
+  const meta = KIND_META[ev.fromKind] || KIND_META.desktop;
+  const total = ev.files.reduce((s, f) => s + f.size, 0);
+
+  if (quickSave) {
+    toastInfo(`⚡ Receiving ${ev.files.length > 1 ? ev.files.length + " files" : ev.files[0].name} from ${ev.fromName}`);
+    downloadAll(ev.files);
+    return;
+  }
+
+  const listed = ev.files.slice(0, 4).map((f) => escapeHtml(f.name)).join("<br/>");
+  const more = ev.files.length > 4 ? `<br/>… and ${ev.files.length - 4} more` : "";
   const toast = makeToast(`
-    <div class="toast-title">Incoming from ${escapeHtml(t.fromName)} · ${meta.label}</div>
-    <div class="toast-body">${escapeHtml(t.name)}</div>
-    <div class="toast-meta">${humanSize(t.size)}</div>
+    <div class="toast-title">Incoming from ${escapeHtml(ev.fromName)} · ${meta.label}</div>
+    <div class="toast-body">${listed}${more}</div>
+    <div class="toast-meta">${ev.files.length > 1 ? ev.files.length + " files · " : ""}${humanSize(total)}</div>
     <div class="toast-actions">
-      <button class="btn btn-primary" data-act="accept">Save</button>
+      <button class="btn btn-primary" data-act="accept">Save${ev.files.length > 1 ? " all" : ""}</button>
       <button class="btn btn-ghost" data-act="decline">Decline</button>
     </div>`);
   toast.querySelector('[data-act="accept"]').onclick = () => {
-    const a = $("dl-anchor");
-    a.href = `/api/file/${t.id}`;
-    a.download = t.name;
-    a.click();
+    downloadAll(ev.files);
     dismissToast(toast);
   };
   toast.querySelector('[data-act="decline"]').onclick = () => {
-    fetch(`/api/decline/${t.id}`, { method: "POST" });
+    for (const f of ev.files) fetch(`/api/decline/${f.id}`, { method: "POST" });
     dismissToast(toast);
   };
+}
+
+async function downloadAll(files) {
+  for (const f of files) {
+    const a = $("dl-anchor");
+    a.href = `/api/file/${f.id}`;
+    a.download = f.name;
+    a.click();
+    // Give the browser a beat between downloads so none get swallowed.
+    await new Promise((r) => setTimeout(r, 450));
+  }
 }
 
 function showTextMessage(ev) {
@@ -369,10 +453,70 @@ $("send-modal").addEventListener("click", (e) => {
   if (e.target === $("send-modal")) closeSendModal();
 });
 
-// Prevent the browser from navigating away when a file is dropped anywhere
-// that isn't a device.
+// ---- Quick Save toggle (auto-accept incoming files) ----
+
+function renderQuickSave() {
+  $("quick-save").classList.toggle("active", quickSave);
+  $("quick-save").title = quickSave
+    ? "Quick Save is ON — incoming files download automatically"
+    : "Quick Save is OFF — you confirm each incoming file";
+}
+$("quick-save").addEventListener("click", () => {
+  quickSave = !quickSave;
+  localStorage.setItem("orbitQuickSave", quickSave ? "1" : "0");
+  renderQuickSave();
+  toastInfo(quickSave ? "⚡ Quick Save on — files from your devices save automatically" : "Quick Save off");
+});
+renderQuickSave();
+
+// ---- drop files anywhere: single peer sends straight away, several
+// peers open a "send to which device?" picker ----
+
+function handleLooseDrop(files) {
+  if (!peers.length) {
+    toastInfo("No other devices connected yet — scan the QR code first", true);
+    return;
+  }
+  if (peers.length === 1) {
+    sendFiles(peers[0], files);
+    return;
+  }
+  droppedFiles = files;
+  const list = $("picker-list");
+  list.innerHTML = "";
+  for (const peer of peers) {
+    const meta = KIND_META[peer.kind] || KIND_META.desktop;
+    const btn = document.createElement("button");
+    btn.className = "picker-item";
+    btn.innerHTML = `${ICONS[meta.icon]}<span>${escapeHtml(peer.name)}</span><small>${meta.label}</small>`;
+    btn.onclick = () => {
+      $("picker-modal").hidden = true;
+      sendFiles(peer, droppedFiles);
+      droppedFiles = null;
+    };
+    list.appendChild(btn);
+  }
+  $("picker-modal").hidden = false;
+}
+
+$("picker-close").addEventListener("click", () => {
+  $("picker-modal").hidden = true;
+  droppedFiles = null;
+});
+$("picker-modal").addEventListener("click", (e) => {
+  if (e.target === $("picker-modal")) {
+    $("picker-modal").hidden = true;
+    droppedFiles = null;
+  }
+});
+
 window.addEventListener("dragover", (e) => e.preventDefault());
-window.addEventListener("drop", (e) => e.preventDefault());
+window.addEventListener("drop", (e) => {
+  e.preventDefault();
+  // Drops on a device avatar are handled by the peer's own handler.
+  if (e.target.closest && e.target.closest(".peer")) return;
+  if (e.dataTransfer.files.length) handleLooseDrop([...e.dataTransfer.files]);
+});
 
 hello().catch(() => {
   toastInfo("✕ Couldn't reach the Orbit hub — is the server running?", true);

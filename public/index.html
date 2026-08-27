@@ -5,7 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0b0e1a" />
   <title>Orbit</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='14' fill='%237c8cff'/%3E%3Ccircle cx='50' cy='50' r='34' fill='none' stroke='%237c8cff' stroke-width='5' opacity='0.5'/%3E%3C/svg%3E" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='14' fill='%237c8cff'/%3E%3Ccircle cx='50' cy='50' r='34' fill='none' stroke='%237c8cff' stroke-width='5' opacity='0.5'%3E%3C/circle%3E%3C/svg%3E" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <meta name="apple-mobile-web-app-title" content="Orbit" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -16,11 +20,16 @@
       <span class="brand-mark" aria-hidden="true"></span>
       <span class="brand-name">Orbit</span>
     </div>
-    <button id="me-chip" class="me-chip" title="Tap to rename this device">
-      <span id="me-icon" class="me-icon" aria-hidden="true"></span>
-      <span id="me-name">…</span>
-      <svg class="pencil" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17.2V21h3.8L17.9 9.9l-3.8-3.8L3 17.2zM20.7 7.1c.4-.4.4-1 0-1.4l-2.4-2.4c-.4-.4-1-.4-1.4 0l-1.8 1.8 3.8 3.8 1.8-1.8z"/></svg>
-    </button>
+    <div class="topbar-right">
+      <button id="quick-save" class="icon-btn" aria-label="Toggle Quick Save">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 21h-1l1-7H7.5c-.58 0-.57-.32-.38-.66.19-.34.05-.08.07-.12C8.48 10.94 10.42 7.54 13 3h1l-1 7h3.5c.49 0 .56.33.47.51l-.07.15C12.96 17.55 11 21 11 21z"/></svg>
+      </button>
+      <button id="me-chip" class="me-chip" title="Tap to rename this device">
+        <span id="me-icon" class="me-icon" aria-hidden="true"></span>
+        <span id="me-name">…</span>
+        <svg class="pencil" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17.2V21h3.8L17.9 9.9l-3.8-3.8L3 17.2zM20.7 7.1c.4-.4.4-1 0-1.4l-2.4-2.4c-.4-.4-1-.4-1.4 0l-1.8 1.8 3.8 3.8 1.8-1.8z"/></svg>
+      </button>
+    </div>
   </header>
 
   <main class="stage">
@@ -71,6 +80,15 @@
         <button class="btn btn-primary" id="text-send-btn">Send</button>
       </div>
       <button class="modal-close" id="modal-close" aria-label="Close">✕</button>
+    </div>
+  </div>
+
+  <!-- Device picker (files dropped anywhere with several devices online) -->
+  <div class="modal-backdrop" id="picker-modal" hidden>
+    <div class="modal" role="dialog" aria-modal="true">
+      <h3>Send to which device?</h3>
+      <div class="picker-list" id="picker-list"></div>
+      <button class="modal-close" id="picker-close" aria-label="Close">✕</button>
     </div>
   </div>
 

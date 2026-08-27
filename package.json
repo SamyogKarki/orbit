@@ -1,6 +1,6 @@
 {
   "name": "orbit",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Your devices, in sync. A zero-install, local-network bridge that gives AirDrop-style sharing to any OS — Windows, macOS, Linux, Android, and iOS.",
   "main": "server.js",
   "bin": {
