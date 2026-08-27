@@ -1,8 +1,29 @@
-# ◉ Orbit
+<p align="center">
+  <img src="docs/banner.svg" alt="Orbit — your devices, in sync" width="100%" />
+</p>
+
+<p align="center">
+  <a href="https://github.com/SamyogKarki/orbit/releases/latest"><img src="https://img.shields.io/github/v/release/SamyogKarki/orbit?color=7c8cff&label=download" alt="Latest release" /></a>
+  <img src="https://img.shields.io/badge/node-%E2%89%A518-4ade80" alt="Node 18+" />
+  <img src="https://img.shields.io/badge/platforms-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux%20%C2%B7%20Android%20%C2%B7%20iOS-7c8cff" alt="Platforms" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-9aa1c4" alt="MIT license" /></a>
+</p>
 
 **Your devices, in sync.** Orbit brings an Apple-ecosystem feel — AirDrop-style sharing, instant handoff of links and notes — to *every* operating system: Windows, macOS, Linux, Android, and iOS.
 
 No accounts. No cloud. No installs on your other devices. Everything stays on your Wi-Fi.
+
+## Download
+
+Pick the package for the machine that will act as your hub, from the **[latest release](https://github.com/SamyogKarki/orbit/releases/latest)**:
+
+| Your device | Get Orbit |
+|---|---|
+| 🪟 **Windows** | Download `orbit-windows.zip`, unzip, double-click **`start-orbit.bat`** |
+| 🍎 **macOS** / 🐧 **Linux** | Download `orbit-mac-linux.zip`, unzip, run **`./start-orbit.sh`** |
+| 📱 **Android · iPhone · iPad** | Nothing to download — scan the QR code shown by any running hub |
+
+The hub machine needs [Node.js](https://nodejs.org) 18+ (free); every other device just needs a browser.
 
 ## How it works
 
@@ -14,7 +35,7 @@ Run one command on any computer — that machine becomes your **hub**. Every oth
 
 ## Quick start
 
-Requires [Node.js](https://nodejs.org) 18+ on one machine (the hub only).
+Running from a clone instead of a release? Same thing, two commands:
 
 ```
 npm install
