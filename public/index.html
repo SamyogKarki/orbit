@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0e1a" />
+  <title>Orbit</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='14' fill='%237c8cff'/%3E%3Ccircle cx='50' cy='50' r='34' fill='none' stroke='%237c8cff' stroke-width='5' opacity='0.5'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="stars" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span class="brand-name">Orbit</span>
+    </div>
+    <button id="me-chip" class="me-chip" title="Tap to rename this device">
+      <span id="me-icon" class="me-icon" aria-hidden="true"></span>
+      <span id="me-name">…</span>
+      <svg class="pencil" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17.2V21h3.8L17.9 9.9l-3.8-3.8L3 17.2zM20.7 7.1c.4-.4.4-1 0-1.4l-2.4-2.4c-.4-.4-1-.4-1.4 0l-1.8 1.8 3.8 3.8 1.8-1.8z"/></svg>
+    </button>
+  </header>
+
+  <main class="stage">
+    <section class="radar" id="radar" aria-label="Nearby devices">
+      <div class="ring ring-1" aria-hidden="true"></div>
+      <div class="ring ring-2" aria-hidden="true"></div>
+      <div class="ring ring-3" aria-hidden="true"></div>
+      <div class="sweep" aria-hidden="true"></div>
+      <div class="center-device" id="center-device">
+        <div class="avatar avatar-me" id="me-avatar"></div>
+        <div class="center-label">You</div>
+      </div>
+      <div id="peers"></div>
+      <div class="radar-empty" id="radar-empty" hidden>
+        <p class="empty-title">No other devices yet</p>
+        <p class="empty-hint">Open <strong id="empty-url">…</strong> on another device,<br/>or scan the QR code.</p>
+      </div>
+    </section>
+
+    <aside class="join-card" id="join-card">
+      <h2>Add a device</h2>
+      <p>Scan with any phone camera —<br/>iPhone and Android both work.</p>
+      <div class="qr-wrap"><img id="qr-img" src="/api/qr.svg" alt="QR code to join Orbit" /></div>
+      <p class="join-url" id="join-url">…</p>
+    </aside>
+  </main>
+
+  <p class="hint" id="drop-hint">Drop files onto a device, or tap a device to send</p>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <!-- Send modal -->
+  <div class="modal-backdrop" id="send-modal" hidden>
+    <div class="modal" role="dialog" aria-modal="true">
+      <h3>Send to <span id="send-target-name"></span></h3>
+      <div class="send-choices">
+        <button class="send-choice" id="choose-files">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm4 18H6V4h7v5h5v11z"/></svg>
+          <span>Files</span>
+        </button>
+        <button class="send-choice" id="choose-text">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zm-2 12H6v-2h12v2zm0-3H6V9h12v2zm0-3H6V6h12v2z"/></svg>
+          <span>Text or link</span>
+        </button>
+      </div>
+      <div class="text-compose" id="text-compose" hidden>
+        <textarea id="text-input" rows="4" placeholder="Type or paste anything — a link, a note, an address…"></textarea>
+        <button class="btn btn-primary" id="text-send-btn">Send</button>
+      </div>
+      <button class="modal-close" id="modal-close" aria-label="Close">✕</button>
+    </div>
+  </div>
+
+  <input type="file" id="file-input" multiple hidden />
+  <a id="dl-anchor" hidden></a>
+
+  <script src="app.js"></script>
+</body>
+</html>
