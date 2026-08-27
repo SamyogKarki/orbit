@@ -14,7 +14,9 @@ const os = require("os");
 const crypto = require("crypto");
 const QRCode = require("qrcode");
 
-const PORT = Number(process.env.ORBIT_PORT || 7777);
+const BASE_PORT = Number(process.env.ORBIT_PORT || 7777);
+const MAX_PORT_TRIES = 10;
+let PORT = BASE_PORT;
 const PUBLIC_DIR = path.join(__dirname, "public");
 const TMP_DIR = path.join(os.tmpdir(), "orbit-transfers");
 const TRANSFER_TTL_MS = 30 * 60 * 1000; // undelivered files expire after 30 min
@@ -67,7 +69,7 @@ function lanAddress() {
   return candidates[0] || "localhost";
 }
 
-const HUB_URL = `http://${lanAddress()}:${PORT}`;
+let HUB_URL = `http://${lanAddress()}:${PORT}`;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -395,9 +397,28 @@ const server = http.createServer((req, res) => {
   json(res, 404, { error: "not found" });
 });
 
+// If the preferred port is taken (say, another Orbit is already running),
+// walk forward to the next free one instead of crashing.
+server.on("error", (err) => {
+  if (err.code === "EADDRINUSE" && PORT < BASE_PORT + MAX_PORT_TRIES) {
+    PORT += 1;
+    server.listen(PORT, "0.0.0.0");
+    return;
+  }
+  console.error("");
+  console.error(
+    err.code === "EADDRINUSE"
+      ? `  x Ports ${BASE_PORT}-${PORT} are all in use. Is Orbit already running?`
+      : `  x Orbit couldn't start: ${err.message}`
+  );
+  console.error("");
+  process.exit(1);
+});
+
 server.listen(PORT, "0.0.0.0", () => {
+  HUB_URL = `http://${lanAddress()}:${PORT}`;
   console.log("");
-  console.log("  ◉ Orbit is running");
+  console.log("  (o) Orbit is running");
   console.log("");
   console.log(`  On this computer:  http://localhost:${PORT}`);
   console.log(`  On other devices:  ${HUB_URL}`);

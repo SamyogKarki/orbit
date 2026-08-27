@@ -1,10 +1,21 @@
 {
   "name": "orbit",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Your devices, in sync. A zero-install, local-network bridge that gives AirDrop-style sharing to any OS — Windows, macOS, Linux, Android, and iOS.",
   "main": "server.js",
+  "bin": {
+    "orbit": "server.js"
+  },
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "build:win": "pkg . -t node22-win-x64 -o dist/orbit-windows-x64.exe",
+    "build:linux": "pkg . -t node22-linux-x64 -o dist/orbit-linux-x64",
+    "build:mac": "pkg . -t node22-macos-arm64 -o dist/orbit-macos-apple-silicon && pkg . -t node22-macos-x64 -o dist/orbit-macos-intel"
+  },
+  "pkg": {
+    "assets": [
+      "public/**/*"
+    ]
   },
   "engines": {
     "node": ">=18"
@@ -12,5 +23,8 @@
   "license": "MIT",
   "dependencies": {
     "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@yao-pkg/pkg": "^6.22.0"
   }
 }

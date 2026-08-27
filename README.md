@@ -15,15 +15,17 @@ No accounts. No cloud. No installs on your other devices. Everything stays on yo
 
 ## Download
 
-Pick the package for the machine that will act as your hub, from the **[latest release](https://github.com/SamyogKarki/orbit/releases/latest)**:
+One file, no installer, nothing else to set up. Pick yours from the **[latest release](https://github.com/SamyogKarki/orbit/releases/latest)** for the machine that will act as your hub:
 
-| Your device | Get Orbit |
-|---|---|
-| 🪟 **Windows** | Download `orbit-windows.zip`, unzip, double-click **`start-orbit.bat`** |
-| 🍎 **macOS** / 🐧 **Linux** | Download `orbit-mac-linux.zip`, unzip, run **`./start-orbit.sh`** |
-| 📱 **Android · iPhone · iPad** | Nothing to download — scan the QR code shown by any running hub |
+| Your device | Get Orbit | Then |
+|---|---|---|
+| 🪟 **Windows** | `orbit-windows-x64.exe` | Double-click it |
+| 🍎 **macOS** (M-series) | `orbit-macos-apple-silicon` | `chmod +x` it, right-click → Open |
+| 🍎 **macOS** (Intel) | `orbit-macos-intel` | `chmod +x` it, right-click → Open |
+| 🐧 **Linux** | `orbit-linux-x64` | `chmod +x orbit-linux-x64 && ./orbit-linux-x64` |
+| 📱 **Android · iPhone · iPad** | *nothing* | Scan the QR code shown by any running hub |
 
-The hub machine needs [Node.js](https://nodejs.org) 18+ (free); every other device just needs a browser.
+> The binaries are unsigned (no corporate certificate), so Windows SmartScreen may ask you to click **More info → Run anyway**, and macOS needs the one-time right-click → Open. After that they start normally.
 
 ## How it works
 
@@ -35,12 +37,14 @@ Run one command on any computer — that machine becomes your **hub**. Every oth
 
 ## Quick start
 
-Running from a clone instead of a release? Same thing, two commands:
+Running from a clone instead of a release binary? You'll need [Node.js](https://nodejs.org) 18+, then:
 
 ```
 npm install
 npm start
 ```
+
+(or double-click `start-orbit.bat` on Windows / run `./start-orbit.sh` on macOS and Linux).
 
 Open `http://localhost:7777` on the hub machine, then scan the QR code with any other device on the same Wi-Fi.
 
